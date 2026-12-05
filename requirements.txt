@@ -1,5 +1,6 @@
-opencv-contrib-python
+opencv-contrib-python-headless
 numpy
 pandas
 streamlit
 pillow
+plotly
