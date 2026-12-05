@@ -1,74 +1,59 @@
-import cv2
-import os
 import json
+import os
+import cv2
+import numpy as np
 
-def register_face(student_id, name):
-    folder = f"dataset/{student_id}"
 
-    if os.path.exists(folder):
-        return "Student ID already registered!"
+def _load_students(students_file: str = "students.json") -> dict:
+    if not os.path.exists(students_file):
+        return {}
+    try:
+        with open(students_file, "r", encoding="utf-8") as file:
+            data = json.load(file)
+            return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
 
-    os.makedirs(folder, exist_ok=True)
 
-    camera = cv2.VideoCapture(0, cv2.CAP_DSHOW)
+def register_face_from_bytes(student_id: str, name: str, image_bytes: bytes) -> tuple[bool, str]:
+    students_file = "students.json"
+    students = _load_students(students_file)
 
-    if not camera.isOpened():
-        os.rmdir(folder)
-        return "Camera could not be opened!"
+    if student_id in students or os.path.exists(f"dataset/{student_id}"):
+        return False, "Student ID already registered!"
+
+    arr = np.frombuffer(image_bytes, dtype=np.uint8)
+    frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    if frame is None:
+        return False, "Could not decode the captured image."
 
     detector = cv2.CascadeClassifier(
         cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
     )
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    faces = detector.detectMultiScale(gray, 1.2, 5, minSize=(40, 40))
 
-    count = 0
+    if len(faces) == 0:
+        return False, "No face detected in the photo. Ensure good lighting and look straight at the camera."
 
-    while count < 50:
-        ret, frame = camera.read()
+    x, y, w, h = max(faces, key=lambda b: b[2] * b[3])
+    face = cv2.resize(gray[y:y+h, x:x+w], (200, 200))
 
-        if not ret:
-            break
+    folder = f"dataset/{student_id}"
+    os.makedirs(folder, exist_ok=True)
 
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        faces = detector.detectMultiScale(gray, 1.3, 5)
-
-        for (x, y, w, h) in faces:
-            if count >= 50:
-                break
-
-            face = gray[y:y+h, x:x+w]
-            face = cv2.resize(face, (200, 200))
-
-            count += 1
-            cv2.imwrite(f"{folder}/{count}.jpg", face)
-
-            cv2.rectangle(frame, (x, y), (x+w, y+h), (0, 255, 0), 2)
-
-        cv2.putText(
-            frame, f"Images: {count}/50",
-            (20, 30), cv2.FONT_HERSHEY_SIMPLEX,
-            0.8, (0, 255, 0), 2
-        )
-
-        cv2.imshow("Face Registration - ESC to stop", frame)
-
-        if cv2.waitKey(1) == 27:
-            break
-
-    camera.release()
-    cv2.destroyAllWindows()
-
-    if count == 0:
-        os.rmdir(folder)
-        return "No face detected. Please try again."
-
-    students_file = "students.json"
-
-    with open(students_file, "r") as file:
-        students = json.load(file)
+    variants = [
+        face,
+        cv2.flip(face, 1),
+        cv2.convertScaleAbs(face, alpha=1.08, beta=8),
+        cv2.convertScaleAbs(face, alpha=0.92, beta=-8),
+        cv2.equalizeHist(face),
+    ]
+    for idx, variant in enumerate(variants, start=1):
+        cv2.imwrite(f"{folder}/{idx}.jpg", variant)
 
     students[student_id] = name
-
-    with open(students_file, "w") as file:
+    with open(students_file, "w", encoding="utf-8") as file:
         json.dump(students, file, indent=4)
 
-    return f"{name} registered successfully! {count} images captured."
+    return True, f"{name} registered successfully! ({len(variants)} training face samples saved)."
