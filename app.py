@@ -1,14 +1,12 @@
-
 import streamlit as st
-import subprocess
-import sys
 import os
 import json
-import hashlib
 import pandas as pd
 import plotly.express as px
 from datetime import datetime
-from face_register import register_face
+from face_register import register_face_from_bytes
+from train_model import train_recognition_model
+from mark_attendance import recognize_and_mark_from_bytes
 from auth import login_page
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -291,7 +289,7 @@ if page == "🏠 Dashboard":
     c1, c2, c3, c4 = st.columns(4)
 
     cards = [
-        (c1, "Registered Students", total_students, "👨‍🎓", "lavender"),
+        (c1, "Registered Students", total_students, "👨🎓", "lavender"),
         (c2, "Present Today", present, "✅", "mint"),
         (c3, "Absent Today", max(total_students - present, 0), "📅", "peach"),
         (c4, "Attendance Rate", f"{attendance_rate}%", "📊", "blue")
@@ -330,7 +328,7 @@ if page == "🏠 Dashboard":
         st.markdown('<div class="section-card">', unsafe_allow_html=True)
         st.subheader("Quick Overview")
 
-        st.write("👨‍🎓 Total Students:", total_students)
+        st.write("👨🎓 Total Students:", total_students)
         st.write("✅ Present Today:", present)
         st.write("📅 Date:", today)
 
@@ -409,7 +407,6 @@ elif page == "📊 Attendance Analytics":
             st.plotly_chart(fig3, use_container_width=True)
 
             total_days = df["Date"].dt.date.nunique()
-            total_registered = max(len(students), 1)
 
             student_stats = df.groupby(
                 ["Student ID", "Name"]
@@ -451,7 +448,7 @@ elif page == "📊 Attendance Analytics":
 elif page == "👤 Register Student":
 
     st.subheader("Register New Student")
-    st.caption("Add a student and capture their face data.")
+    st.caption("Add a student and capture their face data via your browser camera or photo upload.")
 
     with st.container(border=True):
 
@@ -465,20 +462,32 @@ elif page == "👤 Register Student":
             placeholder="Enter full name"
         )
 
-        st.info("Make sure your camera is connected before capturing images.")
+        cam_photo = st.camera_input("📸 Capture Face Snapshot")
+        uploaded_photo = st.file_uploader(
+            "Or upload a clear face photo",
+            type=["jpg", "jpeg", "png"],
+            key="register_upload"
+        )
 
-        if st.button("📸 Capture Face", use_container_width=True):
+        selected_photo = cam_photo or uploaded_photo
+
+        if st.button("📸 Register Student", use_container_width=True):
 
             if student_id.isdigit() and name.strip():
 
                 if student_id in students:
                     st.error("This Student ID is already registered.")
-
+                elif selected_photo is None:
+                    st.warning("Please take a camera snapshot or upload a face photo first.")
                 else:
-                    with st.spinner("Opening camera and capturing face images..."):
-                        result = register_face(student_id, name.strip())
+                    with st.spinner("Detecting face and saving training samples..."):
+                        ok, result = register_face_from_bytes(
+                            student_id.strip(),
+                            name.strip(),
+                            selected_photo.getvalue(),
+                        )
 
-                    if "successfully" in result.lower():
+                    if ok:
                         st.success(result)
                         st.balloons()
                     else:
@@ -505,26 +514,13 @@ elif page == "🧠 Train Model":
     if st.button("🚀 Train Model", use_container_width=True):
 
         with st.spinner("Training your face recognition model..."):
+            ok, msg = train_recognition_model()
 
-            result = subprocess.run(
-                [sys.executable, os.path.join(BASE_DIR, "train_model.py")],
-                capture_output=True,
-                text=True,
-                cwd=BASE_DIR
-            )
-
-        if result.returncode == 0:
-            st.success("Model trained successfully!")
+        if ok:
+            st.success(msg)
             st.balloons()
-
-            if result.stdout:
-                st.code(result.stdout)
-
         else:
-            st.error("Model training failed.")
-
-            if result.stderr:
-                st.code(result.stderr)
+            st.warning(msg)
 
 
 # ---------------- MARK ATTENDANCE ----------------
@@ -532,30 +528,43 @@ elif page == "🧠 Train Model":
 elif page == "📷 Mark Attendance":
 
     st.subheader("Face Recognition Attendance")
-    st.caption("Start the camera to recognize students and record attendance.")
+    st.caption("Take a browser camera snapshot (or upload a photo) to recognize students and record attendance.")
 
     st.markdown("""
     <div class="section-card">
         <h3>📷 Camera Control Center</h3>
-        <p>Position your face in front of the camera. The system will identify registered students and record their attendance.</p>
+        <p>Allow browser camera access below, take a photo, and click Recognize & Mark Attendance.</p>
     </div>
     """, unsafe_allow_html=True)
 
-    if st.button("▶ Start Attendance Camera", use_container_width=True):
+    model_path = os.path.join(BASE_DIR, "trainer", "face_model.yml")
+    if not os.path.exists(model_path):
+        st.warning("Please register a student and train the model first before marking attendance.")
 
-        model_path = os.path.join(BASE_DIR, "trainer", "face_model.yml")
+    att_photo = st.camera_input("📷 Take Attendance Snapshot")
+    att_upload = st.file_uploader(
+        "Or upload a photo",
+        type=["jpg", "jpeg", "png"],
+        key="attendance_upload"
+    )
+    active_photo = att_photo or att_upload
 
-        if os.path.exists(model_path):
-
-            subprocess.Popen(
-                [sys.executable, os.path.join(BASE_DIR, "mark_attendance.py")],
-                cwd=BASE_DIR
-            )
-
-            st.success("Attendance camera launched successfully!")
-
+    if st.button("✅ Recognize & Mark Attendance", use_container_width=True):
+        if active_photo is None:
+            st.warning("Please capture a snapshot or upload a photo first.")
         else:
-            st.warning("Please train the model before starting attendance.")
+            with st.spinner("Running facial recognition..."):
+                ok, msg, annotated_rgb, _ = recognize_and_mark_from_bytes(
+                    active_photo.getvalue()
+                )
+
+            if annotated_rgb is not None:
+                st.image(annotated_rgb, caption="Recognition Output", use_container_width=True)
+
+            if ok:
+                st.success(msg)
+            else:
+                st.warning(msg)
 
 
 # ---------------- ATTENDANCE RECORDS ----------------
