@@ -6,14 +6,49 @@ import numpy as np
 import pandas as pd
 
 
+def mark_manual_attendance(
+    student_id: str,
+    name: str,
+    attendance_file: str = "attendance/attendance.csv",
+) -> tuple[bool, str]:
+    os.makedirs(os.path.dirname(attendance_file) or "attendance", exist_ok=True)
+    today = datetime.now().strftime("%Y-%m-%d")
+
+    if os.path.exists(attendance_file):
+        existing = pd.read_csv(attendance_file)
+        if not existing.empty and "Date" in existing.columns and "Student ID" in existing.columns:
+            already = existing[
+                (existing["Date"].astype(str) == today)
+                & (existing["Student ID"].astype(str) == str(student_id))
+            ]
+            if not already.empty:
+                return False, f"{name} is already marked present today ({today})."
+
+    now = datetime.now()
+    record = {
+        "Student ID": str(student_id),
+        "Name": name,
+        "Date": today,
+        "Time": now.strftime("%H:%M:%S"),
+    }
+    pd.DataFrame([record]).to_csv(
+        attendance_file,
+        mode="a",
+        header=not os.path.exists(attendance_file),
+        index=False,
+    )
+    return True, f"Marked {name} present for {today} at {record['Time']}."
+
+
 def recognize_and_mark_from_bytes(
     image_bytes: bytes,
     model_path: str = "trainer/face_model.yml",
     students_file: str = "students.json",
     attendance_file: str = "attendance/attendance.csv",
+    confidence_threshold: float = 85.0,
 ) -> tuple[bool, str, np.ndarray | None, list[dict]]:
     if not os.path.exists(model_path):
-        return False, "Trained model not found. Please train the model first.", None, []
+        return False, "Trained model not found. Register students with photos and train the model first.", None, []
 
     if not os.path.exists(students_file):
         return False, "No registered students found. Register a student first.", None, []
@@ -38,7 +73,7 @@ def recognize_and_mark_from_bytes(
 
     if len(faces) == 0:
         rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        return False, "No face detected in the snapshot. Please try again with clearer lighting.", rgb, []
+        return False, "No face detected in the snapshot. Try brighter lighting and face the camera directly.", rgb, []
 
     os.makedirs(os.path.dirname(attendance_file) or "attendance", exist_ok=True)
     today = datetime.now().strftime("%Y-%m-%d")
@@ -51,13 +86,14 @@ def recognize_and_mark_from_bytes(
 
     recognized = []
     for (x, y, w, h) in faces:
-        face = cv2.resize(gray[y:y+h, x:x+w], (200, 200))
+        face = cv2.equalizeHist(cv2.resize(gray[y : y + h, x : x + w], (200, 200)))
         student_id, confidence = recognizer.predict(face)
 
-        if confidence < 85 and str(student_id) in students:
+        if confidence <= confidence_threshold and str(student_id) in students:
             name = students[str(student_id)]
-            label = f"{name} ({round(max(0, 100 - confidence))}%)"
-            color = (34, 197, 94)
+            match_pct = max(0, min(99, round(100 - (confidence * 0.65))))
+            label = f"{name} ({match_pct}%)"
+            color = (16, 185, 129)
 
             already_marked = str(student_id) in marked
             if not already_marked:
@@ -76,22 +112,36 @@ def recognize_and_mark_from_bytes(
                 )
                 marked.add(str(student_id))
 
-            recognized.append({
-                "student_id": str(student_id),
-                "name": name,
-                "confidence": round(float(confidence), 2),
-                "already_marked": already_marked,
-            })
+            recognized.append(
+                {
+                    "student_id": str(student_id),
+                    "name": name,
+                    "confidence": round(float(confidence), 2),
+                    "match_pct": match_pct,
+                    "already_marked": already_marked,
+                }
+            )
         else:
-            label = "Unknown"
+            label = f"Unknown ({round(float(confidence), 1)})"
             color = (239, 68, 68)
 
-        cv2.rectangle(frame, (x, y), (x+w, y+h), color, 2)
-        cv2.putText(frame, label, (x, max(20, y - 10)), cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
+        cv2.rectangle(frame, (x, y), (x + w, y + h), color, 2)
+        cv2.putText(
+            frame,
+            label,
+            (x, max(24, y - 10)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.7,
+            color,
+            2,
+        )
 
     rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
     if not recognized:
-        return False, "Face detected, but did not match any registered student.", rgb, []
+        return False, "Face detected, but confidence did not match any registered student.", rgb, []
 
-    names = ", ".join(r["name"] for r in recognized)
-    return True, f"Attendance processed for: {names}", rgb, recognized
+    summary = ", ".join(
+        f"{item['name']} ({'already marked today' if item['already_marked'] else 'marked present'})"
+        for item in recognized
+    )
+    return True, f"Attendance processed: {summary}", rgb, recognized
